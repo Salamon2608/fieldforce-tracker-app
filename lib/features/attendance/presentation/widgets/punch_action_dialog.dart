@@ -26,7 +26,7 @@ class PunchActionDialog extends ConsumerStatefulWidget {
   ConsumerState<PunchActionDialog> createState() => _PunchActionDialogState();
 }
 
-class _PunchActionDialogState extends ConsumerState<PunchActionDialog> {
+class _PunchActionDialogState extends ConsumerState<PunchActionDialog> with WidgetsBindingObserver {
   final _noteController = TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
@@ -43,16 +43,39 @@ class _PunchActionDialogState extends ConsumerState<PunchActionDialog> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _fetchGps();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _fetchGps();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _noteController.dispose();
     super.dispose();
   }
 
   Future<void> _fetchGps() async {
+    setState(() => _isLoadingGps = true);
+    final isGpsReady = await LocationService.isLocationServiceEnabled();
+    if (!isGpsReady) {
+      if (mounted) {
+        setState(() {
+          _latitude = null;
+          _longitude = null;
+          _accuracy = null;
+          _isLoadingGps = false;
+        });
+      }
+      return;
+    }
+
     final pos = await LocationService.getCurrentPosition();
     if (mounted) {
       setState(() {
@@ -99,6 +122,18 @@ class _PunchActionDialogState extends ConsumerState<PunchActionDialog> {
   }
 
   Future<void> _handlePunch() async {
+    if (_latitude == null || _longitude == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('GPS Location is required! Please turn on device GPS before clocking in.'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+      await LocationService.openLocationSettings();
+      _fetchGps();
+      return;
+    }
+
     if (_selfieBase64 == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -341,19 +376,35 @@ class _PunchActionDialogState extends ConsumerState<PunchActionDialog> {
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: AppColors.surfaceLight,
+                color: _latitude == null && !_isLoadingGps
+                    ? AppColors.error.withValues(alpha: 0.12)
+                    : AppColors.surfaceLight,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.border),
+                border: Border.all(
+                  color: _latitude == null && !_isLoadingGps
+                      ? AppColors.error.withValues(alpha: 0.5)
+                      : (_latitude != null ? AppColors.success.withValues(alpha: 0.6) : AppColors.border),
+                ),
               ),
               child: Row(
                 children: [
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: AppColors.primary.withValues(alpha: 0.15),
+                      color: _latitude == null && !_isLoadingGps
+                          ? AppColors.error.withValues(alpha: 0.2)
+                          : (_latitude != null
+                              ? AppColors.success.withValues(alpha: 0.15)
+                              : AppColors.primary.withValues(alpha: 0.15)),
                       shape: BoxShape.circle,
                     ),
-                    child: const Icon(LucideIcons.mapPin, color: AppColors.primary, size: 18),
+                    child: Icon(
+                      _latitude == null && !_isLoadingGps ? LucideIcons.mapPinOff : LucideIcons.mapPin,
+                      color: _latitude == null && !_isLoadingGps
+                          ? AppColors.error
+                          : (_latitude != null ? AppColors.success : AppColors.primary),
+                      size: 18,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -369,44 +420,79 @@ class _PunchActionDialogState extends ConsumerState<PunchActionDialog> {
                               Text('Detecting GPS location...', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
                             ],
                           )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
+                        : (_latitude == null
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Text(
-                                    'GPS Verified',
-                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                                    'GPS Location Turned Off',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      color: AppColors.error,
+                                    ),
                                   ),
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.success.withValues(alpha: 0.15),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      '±${_accuracy?.toInt() ?? 10}m accuracy',
-                                      style: const TextStyle(fontSize: 10, color: AppColors.success, fontWeight: FontWeight.bold),
-                                    ),
+                                  const SizedBox(height: 2),
+                                  const Text(
+                                    'GPS is mandatory to verify shift attendance',
+                                    style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
                                   ),
                                 ],
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${_latitude?.toStringAsFixed(6) ?? "0.0"}, ${_longitude?.toStringAsFixed(6) ?? "0.0"}',
-                                style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
-                              ),
-                            ],
-                          ),
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Text(
+                                        'GPS Verified',
+                                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.success),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.success.withValues(alpha: 0.15),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          '±${_accuracy?.toInt() ?? 10}m accuracy',
+                                          style: const TextStyle(fontSize: 10, color: AppColors.success, fontWeight: FontWeight.bold),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${_latitude?.toStringAsFixed(6)}, ${_longitude?.toStringAsFixed(6)}',
+                                    style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                                  ),
+                                ],
+                              )),
                   ),
-                  IconButton(
-                    icon: const Icon(LucideIcons.refreshCw, size: 16, color: AppColors.textMuted),
-                    onPressed: () {
-                      setState(() => _isLoadingGps = true);
-                      _fetchGps();
-                    },
-                  ),
+                  if (_latitude == null && !_isLoadingGps)
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.error,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        visualDensity: VisualDensity.compact,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: () async {
+                        await LocationService.openLocationSettings();
+                        _fetchGps();
+                      },
+                      child: const Text('Turn On', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                    )
+                  else
+                    IconButton(
+                      icon: const Icon(LucideIcons.refreshCw, size: 16, color: AppColors.textMuted),
+                      onPressed: () {
+                        setState(() => _isLoadingGps = true);
+                        _fetchGps();
+                      },
+                    ),
                 ],
               ),
             ),
@@ -438,29 +524,57 @@ class _PunchActionDialogState extends ConsumerState<PunchActionDialog> {
             const SizedBox(height: 24),
 
             // 4. Submit Button
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _selfieBytes != null ? actionColor : AppColors.surfaceLight,
-                foregroundColor: _selfieBytes != null ? Colors.white : AppColors.textMuted,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: _isSubmitting || _isLoadingGps ? null : _handlePunch,
-              icon: _isSubmitting
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : Icon(_selfieBytes != null ? (widget.isClockIn ? LucideIcons.logIn : LucideIcons.logOut) : LucideIcons.camera, size: 18),
-              label: Text(
-                _isSubmitting
-                    ? 'Submitting Punch...'
-                    : (_selfieBytes == null
-                        ? 'Take Selfie Photo First'
-                        : (widget.isClockIn ? 'Confirm Clock In (Present)' : 'Confirm Clock Out')),
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-              ),
+            Builder(
+              builder: (context) {
+                final isGpsMissing = _latitude == null && !_isLoadingGps;
+                final isButtonEnabled = !_isSubmitting && !_isLoadingGps;
+                final btnColor = isGpsMissing
+                    ? AppColors.error
+                    : (_selfieBytes != null ? actionColor : AppColors.surfaceLight);
+                final textColor = (isGpsMissing || _selfieBytes != null) ? Colors.white : AppColors.textMuted;
+
+                return ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: btnColor,
+                    foregroundColor: textColor,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: isButtonEnabled
+                      ? () {
+                          if (isGpsMissing) {
+                            LocationService.openLocationSettings().then((_) => _fetchGps());
+                          } else {
+                            _handlePunch();
+                          }
+                        }
+                      : null,
+                  icon: _isSubmitting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : Icon(
+                          isGpsMissing
+                              ? LucideIcons.mapPinOff
+                              : (_selfieBytes != null
+                                  ? (widget.isClockIn ? LucideIcons.logIn : LucideIcons.logOut)
+                                  : LucideIcons.camera),
+                          size: 18,
+                        ),
+                  label: Text(
+                    _isSubmitting
+                        ? 'Submitting Punch...'
+                        : (isGpsMissing
+                            ? 'Turn On GPS to Submit Punch'
+                            : (_selfieBytes == null
+                                ? 'Take Selfie Photo First'
+                                : (widget.isClockIn ? 'Confirm Clock In (Present)' : 'Confirm Clock Out'))),
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                );
+              },
             ),
           ],
         ),

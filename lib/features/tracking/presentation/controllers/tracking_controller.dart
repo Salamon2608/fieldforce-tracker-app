@@ -76,7 +76,7 @@ class LiveTrackingService {
         try {
           ref.read(isGpsEnabledProvider.notifier).state = false;
           ref.read(gpsErrorMessageProvider.notifier).state =
-              'GPS Location is turned off. Please enable device GPS to continue tracking.';
+              'GPS Location is turned off. Please turn on device GPS to continue tracking.';
         } catch (_) {}
       }
       return false;
@@ -88,7 +88,7 @@ class LiveTrackingService {
         try {
           ref.read(isGpsEnabledProvider.notifier).state = false;
           ref.read(gpsErrorMessageProvider.notifier).state =
-              'Location permission is denied. Please grant location access in App Settings.';
+              'Location permission is required for live tracking.';
         } catch (_) {}
       }
       return false;
@@ -189,7 +189,8 @@ class LiveTrackingService {
       ref.read(isLiveTrackingActiveProvider.notifier).state = true;
     } catch (_) {}
 
-    // Send immediate ping
+    // Immediate check & initial ping
+    checkGpsStatus(ref);
     sendPing(ref);
 
     // Schedule periodic pings

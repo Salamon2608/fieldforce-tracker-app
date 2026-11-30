@@ -24,18 +24,29 @@ class MainShellScreen extends ConsumerStatefulWidget {
   ConsumerState<MainShellScreen> createState() => _MainShellScreenState();
 }
 
-class _MainShellScreenState extends ConsumerState<MainShellScreen> {
+class _MainShellScreenState extends ConsumerState<MainShellScreen> with WidgetsBindingObserver {
   int _currentIndex = 0;
   StreamSubscription<ServiceStatus>? _gpsStreamSubscription;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // Auto-start mandatory live GPS tracking across entire app
       LiveTrackingService.startPeriodicTracking(ref);
+      LiveTrackingService.checkGpsStatus(ref);
       _listenToGpsServiceStatus();
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Re-verify GPS status when returning from device settings
+      LiveTrackingService.checkGpsStatus(ref);
+      LiveTrackingService.sendPing(ref);
+    }
   }
 
   void _listenToGpsServiceStatus() {
@@ -54,6 +65,7 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _gpsStreamSubscription?.cancel();
     super.dispose();
   }
@@ -211,21 +223,20 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
 
     return Scaffold(
       drawer: _buildDynamicDrawer(nav),
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            // Global Persistent GPS Warning Banner if user turns off GPS
-            if (!isGpsEnabled)
-              _buildGlobalGpsWarningBanner(gpsErrorMsg),
-            Expanded(
-              child: IndexedStack(
-                index: _currentIndex,
-                children: tabs.map((t) => t.screen).toList(),
-              ),
+      body: Stack(
+        children: [
+          IndexedStack(
+            index: _currentIndex,
+            children: tabs.map((t) => t.screen).toList(),
+          ),
+          if (!isGpsEnabled)
+            Positioned(
+              top: MediaQuery.of(context).padding.top + kToolbarHeight,
+              left: 0,
+              right: 0,
+              child: _buildGlobalGpsWarningBanner(gpsErrorMsg),
             ),
-          ],
-        ),
+        ],
       ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
@@ -245,72 +256,59 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
   }
 
   Widget _buildGlobalGpsWarningBanner(String? message) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFDC2626), // High-visibility warning red
-        boxShadow: [
-          BoxShadow(
-            color: Colors.red.withValues(alpha: 0.3),
-            blurRadius: 8,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          const Icon(LucideIcons.alertTriangle, color: Colors.white, size: 22),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'GPS LOCATION TURNED OFF',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12,
-                    letterSpacing: 0.5,
-                  ),
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFFDC2626), // High-visibility warning red
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.25),
+              blurRadius: 6,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            const Icon(LucideIcons.alertTriangle, color: Colors.white, size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message ?? 'GPS Location is turned off. Turn on GPS to maintain live tracking compliance.',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12,
+                  height: 1.2,
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  message ??
-                      'Live tracking is mandatory per company policy. Turn on device GPS to stay compliant.',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    height: 1.2,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor: const Color(0xFFDC2626),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              visualDensity: VisualDensity.compact,
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: const Color(0xFFDC2626),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                visualDensity: VisualDensity.compact,
+                elevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: () async {
+                await LocationService.openLocationSettings();
+                await LiveTrackingService.checkGpsStatus(ref);
+              },
+              child: const Text(
+                'Turn On',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+              ),
             ),
-            onPressed: () async {
-              await LocationService.openLocationSettings();
-              await LiveTrackingService.checkGpsStatus(ref);
-            },
-            child: const Text(
-              'Turn On',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

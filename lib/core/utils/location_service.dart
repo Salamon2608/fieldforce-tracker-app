@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -11,18 +12,32 @@ class LocationService {
     }
   }
 
-  /// Check whether location permissions are granted
+  /// Check whether location permissions are granted (WITHOUT triggering system popup)
   static Future<bool> hasPermission() async {
     try {
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
+      final permission = await Geolocator.checkPermission();
       return permission == LocationPermission.always ||
           permission == LocationPermission.whileInUse;
     } catch (_) {
       return true;
     }
+  }
+
+  /// Explicitly request location permission (Only call on user action)
+  static Future<LocationPermission> requestPermission() async {
+    try {
+      return await Geolocator.requestPermission();
+    } catch (_) {
+      return LocationPermission.denied;
+    }
+  }
+
+  /// Check both GPS hardware switch and permissions
+  static Future<bool> isGpsReady() async {
+    final enabled = await isLocationServiceEnabled();
+    if (!enabled) return false;
+    final perm = await hasPermission();
+    return perm;
   }
 
   /// Open device GPS location settings
@@ -53,33 +68,30 @@ class LocationService {
     }
   }
 
-  /// Get current GPS location coordinates
-  static Future<Position?> getCurrentPosition() async {
-    bool serviceEnabled = await isLocationServiceEnabled();
-    if (!serviceEnabled) {
-      return null;
-    }
+  /// Get current GPS location coordinates safely with timeout
+  static Future<Position?> getCurrentPosition({Duration timeout = const Duration(seconds: 8)}) async {
+    try {
+      final enabled = await isLocationServiceEnabled();
+      if (!enabled) return null;
 
-    LocationPermission permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
+      LocationPermission permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+        if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
+          return null;
+        }
+      }
+      if (permission == LocationPermission.deniedForever) {
         return null;
       }
-    }
 
-    if (permission == LocationPermission.deniedForever) {
-      return null;
-    }
-
-    try {
       return await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
+        locationSettings: LocationSettings(
           accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 10),
+          timeLimit: timeout,
         ),
       );
-    } catch (e) {
+    } catch (_) {
       return null;
     }
   }

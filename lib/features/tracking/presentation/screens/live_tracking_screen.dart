@@ -16,19 +16,30 @@ class LiveTrackingScreen extends ConsumerStatefulWidget {
   ConsumerState<LiveTrackingScreen> createState() => _LiveTrackingScreenState();
 }
 
-class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
+class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> with WidgetsBindingObserver {
   bool _isPinging = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       LiveTrackingService.startPeriodicTracking(ref);
+      LiveTrackingService.checkGpsStatus(ref);
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      LiveTrackingService.checkGpsStatus(ref);
+      LiveTrackingService.sendPing(ref);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // Keep live tracking active across entire application session
     super.dispose();
   }
