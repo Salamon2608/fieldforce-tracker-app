@@ -1,4 +1,8 @@
 
+name: fieldforce_tracker_app
+description: "A comprehensive multi-tenant mobile self-service and field workforce tracking application."
+publish_to: 'none'
+
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
