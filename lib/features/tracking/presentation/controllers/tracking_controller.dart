@@ -51,8 +51,14 @@ final trackingTimelineProvider =
   return null;
 });
 
-/// Active state of live real-time pinging
-final isLiveTrackingActiveProvider = StateProvider<bool>((ref) => false);
+/// Active state of live real-time pinging - DEFAULT TRUE (Mandatory by company policy)
+final isLiveTrackingActiveProvider = StateProvider<bool>((ref) => true);
+
+/// State of device GPS / Location service (true = active, false = turned off by user)
+final isGpsEnabledProvider = StateProvider<bool>((ref) => true);
+
+/// Error message when GPS is disabled or permission denied
+final gpsErrorMessageProvider = StateProvider<String?>((ref) => null);
 
 /// Last successful ping result
 final lastPingResponseProvider = StateProvider<TrackingPingResponse?>((ref) => null);
@@ -60,31 +66,92 @@ final lastPingResponseProvider = StateProvider<TrackingPingResponse?>((ref) => n
 /// Service for recording location pings
 class LiveTrackingService {
   static Timer? _trackingTimer;
+  static bool _isCurrentlyPinging = false;
+
+  /// Check GPS health and update providers
+  static Future<bool> checkGpsStatus([dynamic ref]) async {
+    final serviceEnabled = await LocationService.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      if (ref != null) {
+        try {
+          ref.read(isGpsEnabledProvider.notifier).state = false;
+          ref.read(gpsErrorMessageProvider.notifier).state =
+              'GPS Location is turned off. Please enable device GPS to continue tracking.';
+        } catch (_) {}
+      }
+      return false;
+    }
+
+    final hasPerm = await LocationService.hasPermission();
+    if (!hasPerm) {
+      if (ref != null) {
+        try {
+          ref.read(isGpsEnabledProvider.notifier).state = false;
+          ref.read(gpsErrorMessageProvider.notifier).state =
+              'Location permission is denied. Please grant location access in App Settings.';
+        } catch (_) {}
+      }
+      return false;
+    }
+
+    if (ref != null) {
+      try {
+        ref.read(isGpsEnabledProvider.notifier).state = true;
+        ref.read(gpsErrorMessageProvider.notifier).state = null;
+      } catch (_) {}
+    }
+    return true;
+  }
 
   /// Send an immediate single GPS ping
   static Future<TrackingPingResponse?> sendPing([dynamic ref, String? customAddress]) async {
-    final position = await LocationService.getCurrentPosition();
-    if (position == null) return null;
-
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    final speedKmh = position.speed > 0 ? (position.speed * 3.6) : 0.0;
-    final isMoving = speedKmh > 2.0;
-
-    final payload = {
-      'latitude': position.latitude,
-      'longitude': position.longitude,
-      'accuracy': position.accuracy,
-      'speed': speedKmh,
-      'heading': position.heading,
-      'altitude': position.altitude,
-      'battery_percentage': 85,
-      'is_charging': false,
-      'activity_type': isMoving ? 'in_vehicle' : 'still',
-      'address': customAddress ?? 'Live Field Coordinate',
-      'recorded_at': nowIso,
-    };
+    if (_isCurrentlyPinging) return null;
+    _isCurrentlyPinging = true;
 
     try {
+      final isGpsOk = await checkGpsStatus(ref);
+      if (!isGpsOk) {
+        return null;
+      }
+
+      final position = await LocationService.getCurrentPosition();
+      if (position == null) {
+        if (ref != null) {
+          try {
+            ref.read(isGpsEnabledProvider.notifier).state = false;
+            ref.read(gpsErrorMessageProvider.notifier).state =
+                'Unable to acquire GPS signal. Please check location settings.';
+          } catch (_) {}
+        }
+        return null;
+      }
+
+      // Mark GPS as active and clear errors
+      if (ref != null) {
+        try {
+          ref.read(isGpsEnabledProvider.notifier).state = true;
+          ref.read(gpsErrorMessageProvider.notifier).state = null;
+        } catch (_) {}
+      }
+
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final speedKmh = position.speed > 0 ? (position.speed * 3.6) : 0.0;
+      final isMoving = speedKmh > 2.0;
+
+      final payload = {
+        'latitude': position.latitude,
+        'longitude': position.longitude,
+        'accuracy': position.accuracy,
+        'speed': speedKmh,
+        'heading': position.heading,
+        'altitude': position.altitude,
+        'battery_percentage': 85,
+        'is_charging': false,
+        'activity_type': isMoving ? 'in_vehicle' : 'still',
+        'address': customAddress ?? 'Live Field Coordinate',
+        'recorded_at': nowIso,
+      };
+
       final dio = ApiClient().dio;
       final res = await dio.post(
         ApiEndpoints.trackingPing,
@@ -99,43 +166,41 @@ class LiveTrackingService {
             ref.read(lastPingResponseProvider.notifier).state = pingRes;
             ref.invalidate(trackingStatusProvider);
             ref.invalidate(trackingTimelineProvider);
-          } catch (_) {
-            // Ref / widget already disposed
-          }
+          } catch (_) {}
         }
         return pingRes;
       }
-    } catch (_) {}
+    } catch (_) {
+      // Network or API error handled silently
+    } finally {
+      _isCurrentlyPinging = false;
+    }
     return null;
   }
 
   /// Start periodic background/timer pinging
   static void startPeriodicTracking(dynamic ref, {int intervalSeconds = 30}) {
-    _trackingTimer?.cancel();
+    if (_trackingTimer != null && _trackingTimer!.isActive) {
+      // Already running
+      return;
+    }
+
     try {
       ref.read(isLiveTrackingActiveProvider.notifier).state = true;
     } catch (_) {}
 
-    // Send immediate ping first
+    // Send immediate ping
     sendPing(ref);
 
     // Schedule periodic pings
     _trackingTimer = Timer.periodic(Duration(seconds: intervalSeconds), (_) {
       try {
-        final isActive = ref.read(isLiveTrackingActiveProvider);
-        if (!isActive) {
-          stopPeriodicTracking();
-          return;
-        }
         sendPing(ref);
-      } catch (_) {
-        // Widget or ref was disposed while timer was running
-        stopPeriodicTracking();
-      }
+      } catch (_) {}
     });
   }
 
-  /// Stop periodic pinging
+  /// Stop periodic pinging (only when user logs out)
   static void stopPeriodicTracking([dynamic ref]) {
     _trackingTimer?.cancel();
     _trackingTimer = null;

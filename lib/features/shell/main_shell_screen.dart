@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/location_service.dart';
 import '../dashboard/presentation/screens/dashboard_screen.dart';
 import '../attendance/presentation/screens/attendance_screen.dart';
 import '../tasks/presentation/screens/tasks_screen.dart';
@@ -12,6 +15,7 @@ import '../helpdesk/presentation/screens/helpdesk_screen.dart';
 import '../profile/presentation/screens/profile_screen.dart';
 import '../navigation/presentation/controllers/navigation_controller.dart';
 import '../navigation/data/models/navigation_model.dart';
+import '../tracking/presentation/controllers/tracking_controller.dart';
 
 class MainShellScreen extends ConsumerStatefulWidget {
   const MainShellScreen({super.key});
@@ -22,6 +26,37 @@ class MainShellScreen extends ConsumerStatefulWidget {
 
 class _MainShellScreenState extends ConsumerState<MainShellScreen> {
   int _currentIndex = 0;
+  StreamSubscription<ServiceStatus>? _gpsStreamSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Auto-start mandatory live GPS tracking across entire app
+      LiveTrackingService.startPeriodicTracking(ref);
+      _listenToGpsServiceStatus();
+    });
+  }
+
+  void _listenToGpsServiceStatus() {
+    _gpsStreamSubscription = LocationService.getServiceStatusStream()?.listen((status) {
+      if (status == ServiceStatus.disabled) {
+        ref.read(isGpsEnabledProvider.notifier).state = false;
+        ref.read(gpsErrorMessageProvider.notifier).state =
+            'Device GPS is turned off. Please turn on GPS location to continue tracking.';
+      } else if (status == ServiceStatus.enabled) {
+        ref.read(isGpsEnabledProvider.notifier).state = true;
+        ref.read(gpsErrorMessageProvider.notifier).state = null;
+        LiveTrackingService.sendPing(ref);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _gpsStreamSubscription?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -171,11 +206,26 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
   }
 
   Widget _buildShellWithTabs(List<_ShellTab> tabs, [NavigationModel? nav]) {
+    final isGpsEnabled = ref.watch(isGpsEnabledProvider);
+    final gpsErrorMsg = ref.watch(gpsErrorMessageProvider);
+
     return Scaffold(
       drawer: _buildDynamicDrawer(nav),
-      body: IndexedStack(
-        index: _currentIndex,
-        children: tabs.map((t) => t.screen).toList(),
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // Global Persistent GPS Warning Banner if user turns off GPS
+            if (!isGpsEnabled)
+              _buildGlobalGpsWarningBanner(gpsErrorMsg),
+            Expanded(
+              child: IndexedStack(
+                index: _currentIndex,
+                children: tabs.map((t) => t.screen).toList(),
+              ),
+            ),
+          ],
+        ),
       ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
@@ -190,6 +240,77 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
           },
           destinations: tabs.map((t) => t.destination).toList(),
         ),
+      ),
+    );
+  }
+
+  Widget _buildGlobalGpsWarningBanner(String? message) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFDC2626), // High-visibility warning red
+        boxShadow: [
+          BoxShadow(
+            color: Colors.red.withValues(alpha: 0.3),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          const Icon(LucideIcons.alertTriangle, color: Colors.white, size: 22),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'GPS LOCATION TURNED OFF',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  message ??
+                      'Live tracking is mandatory per company policy. Turn on device GPS to stay compliant.',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    height: 1.2,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: const Color(0xFFDC2626),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              visualDensity: VisualDensity.compact,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () async {
+              await LocationService.openLocationSettings();
+              await LiveTrackingService.checkGpsStatus(ref);
+            },
+            child: const Text(
+              'Turn On',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
       ),
     );
   }

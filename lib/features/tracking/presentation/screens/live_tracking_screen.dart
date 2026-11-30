@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/location_service.dart';
 import '../../data/models/tracking_models.dart';
 import '../controllers/tracking_controller.dart';
 import '../widgets/route_map_view.dart';
@@ -19,9 +20,105 @@ class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
   bool _isPinging = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      LiveTrackingService.startPeriodicTracking(ref);
+    });
+  }
+
+  @override
   void dispose() {
-    LiveTrackingService.stopPeriodicTracking();
+    // Keep live tracking active across entire application session
     super.dispose();
+  }
+
+  void _showMandatoryTrackingDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(LucideIcons.shieldAlert, color: AppColors.warning, size: 22),
+            SizedBox(width: 10),
+            Text('Mandatory Policy', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: const Text(
+          'Real-time GPS tracking is mandatory while on field duty per company policy. Employees do not have permission to disable live tracking.',
+          style: TextStyle(fontSize: 14, color: AppColors.textSecondary, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Understood', style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGpsWarningCard(String? errorMsg) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.error.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.error.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(LucideIcons.alertTriangle, color: AppColors.error, size: 20),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'GPS LOCATION TURNED OFF',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.error,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            errorMsg ??
+                'Live tracking requires device GPS to be enabled. Please turn on device location to continue recording breadcrumbs.',
+            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.3),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.error,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () async {
+                    await LocationService.openLocationSettings();
+                    await LiveTrackingService.checkGpsStatus(ref);
+                  },
+                  icon: const Icon(LucideIcons.locateFixed, size: 16),
+                  label: const Text('Turn On GPS Location', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   void _changeDate(int deltaDays) {
@@ -60,6 +157,8 @@ class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
   @override
   Widget build(BuildContext context) {
     final isTrackingActive = ref.watch(isLiveTrackingActiveProvider);
+    final isGpsEnabled = ref.watch(isGpsEnabledProvider);
+    final gpsErrorMsg = ref.watch(gpsErrorMessageProvider);
     final statusAsync = ref.watch(trackingStatusProvider);
     final timelineAsync = ref.watch(trackingTimelineProvider);
     final selectedDateStr = ref.watch(trackingTimelineDateProvider);
@@ -89,8 +188,12 @@ class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
         child: ListView(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           children: [
-            // 1. Live Tracking Control Banner
-            _buildLiveStatusCard(isTrackingActive, statusAsync.value),
+            // 0. High-Priority GPS Disabled Alert (Shown if GPS turned off)
+            if (!isGpsEnabled)
+              _buildGpsWarningCard(gpsErrorMsg),
+
+            // 1. Live Tracking Control Banner (Default Enabled & Locked)
+            _buildLiveStatusCard(isTrackingActive, isGpsEnabled, statusAsync.value),
             const SizedBox(height: 16),
 
             // 2. Today's Field Statistics
@@ -259,13 +362,20 @@ class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
     );
   }
 
-  Widget _buildLiveStatusCard(bool isTrackingActive, TrackingMyStatus? status) {
+  Widget _buildLiveStatusCard(bool isTrackingActive, bool isGpsEnabled, TrackingMyStatus? status) {
+    final statusColor = !isGpsEnabled
+        ? AppColors.error
+        : (isTrackingActive ? AppColors.accent : AppColors.textMuted);
+    final statusText = !isGpsEnabled
+        ? 'GPS DISABLED — ACTION REQUIRED'
+        : (isTrackingActive ? 'LIVE TRACKING ACTIVE (MANDATORY)' : 'TRACKING PAUSED');
+
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.border),
+        border: Border.all(color: !isGpsEnabled ? AppColors.error.withValues(alpha: 0.5) : AppColors.border),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.15),
@@ -287,42 +397,56 @@ class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
                     height: 12,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: isTrackingActive ? AppColors.accent : AppColors.textMuted,
+                      color: statusColor,
                     ),
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    isTrackingActive ? 'LIVE TRACKING ACTIVE' : 'TRACKING PAUSED',
+                    statusText,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11,
                       fontWeight: FontWeight.bold,
                       letterSpacing: 0.5,
-                      color: isTrackingActive ? AppColors.accent : AppColors.textMuted,
+                      color: statusColor,
                     ),
                   ),
                 ],
               ),
-              Switch(
-                value: isTrackingActive,
-                activeThumbColor: AppColors.accent,
-                onChanged: (val) {
-                  if (val) {
-                    LiveTrackingService.startPeriodicTracking(
-                      ref,
-                      intervalSeconds: status?.recommendedIntervalSecs ?? 30,
-                    );
-                  } else {
-                    LiveTrackingService.stopPeriodicTracking(ref);
-                  }
-                },
+              InkWell(
+                onTap: _showMandatoryTrackingDialog,
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: AppColors.accent.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: AppColors.accent.withValues(alpha: 0.3)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(LucideIcons.lock, size: 12, color: AppColors.accent),
+                      SizedBox(width: 4),
+                      Text(
+                        'ALWAYS ON',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.accent,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 10),
           Text(
-            isTrackingActive
-                ? 'Device is streaming real-time breadcrumbs to central fleet dashboard.'
-                : 'Enable live tracking to record route coordinates, dwell stops, and field visits.',
+            !isGpsEnabled
+                ? 'Your device GPS is currently switched off. Please turn on GPS location so the app can track breadcrumbs.'
+                : 'Device is automatically streaming real-time breadcrumbs to central fleet dashboard as per company policy.',
             style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
           ),
           const SizedBox(height: 16),
@@ -331,20 +455,33 @@ class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
               Expanded(
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
+                    backgroundColor: !isGpsEnabled ? AppColors.error : AppColors.primary,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  onPressed: _isPinging ? null : _handleManualPing,
+                  onPressed: _isPinging
+                      ? null
+                      : () async {
+                          if (!isGpsEnabled) {
+                            await LocationService.openLocationSettings();
+                            await LiveTrackingService.checkGpsStatus(ref);
+                          } else {
+                            await _handleManualPing();
+                          }
+                        },
                   icon: _isPinging
                       ? const SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
-                      : const Icon(LucideIcons.navigation, size: 16),
-                  label: Text(_isPinging ? 'Pinging GPS...' : 'Ping Location Now'),
+                      : Icon(!isGpsEnabled ? LucideIcons.locateFixed : LucideIcons.navigation, size: 16),
+                  label: Text(
+                    _isPinging
+                        ? 'Pinging GPS...'
+                        : (!isGpsEnabled ? 'Enable GPS in Settings' : 'Ping Location Now'),
+                  ),
                 ),
               ),
             ],
