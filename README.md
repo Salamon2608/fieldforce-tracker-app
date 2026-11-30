@@ -72,6 +72,99 @@ sequenceDiagram
 
 ---
 
+## 🌿 Git Branching Strategy & Workflow Diagram
+
+The project adheres to **GitFlow** and **Semantic Versioning** (`vMAJOR.MINOR.PATCH`). All development is decoupled into atomic feature branches, validated via automated CI pipelines before merging into `develop`, and delivered to `main` as stable releases.
+
+### Git Branching Graph (`gitGraph`)
+
+```mermaid
+gitGraph
+    commit id: "init repo"
+    commit id: "core dio & auth"
+    branch develop
+    checkout develop
+    commit id: "riverpod setup"
+    branch feature/selfie-attendance
+    checkout feature/selfie-attendance
+    commit id: "front-camera selfie"
+    commit id: "geofence validator"
+    checkout develop
+    merge feature/selfie-attendance id: "PR #1 (attendance)"
+    branch feature/live-gps-tracking
+    checkout feature/live-gps-tracking
+    commit id: "geolocator pings"
+    commit id: "openstreetmap polyline"
+    checkout develop
+    merge feature/live-gps-tracking id: "PR #2 (tracking)"
+    branch release/v1.0.0
+    checkout release/v1.0.0
+    commit id: "bump v1.0.0"
+    checkout main
+    merge release/v1.0.0 tag: "v1.0.0"
+    checkout develop
+    merge release/v1.0.0
+```
+
+### Git CI/CD & Delivery Lifecycle Flow
+
+```mermaid
+flowchart LR
+    subgraph Feature_Dev["1. Feature Development"]
+        F1["feature/selfie-attendance"]
+        F2["feature/live-gps-tracking"]
+        F3["feature/task-management"]
+    end
+
+    subgraph Integration["2. Integration & Review"]
+        DEV["develop branch"]
+        PR["Pull Request & Code Review"]
+        CI["CI: flutter analyze + flutter test"]
+    end
+
+    subgraph Staging["3. Staging & Release"]
+        REL["release/v1.0.0"]
+        QA["QA Testing & Validation"]
+    end
+
+    subgraph Production["4. Production Deployment"]
+        MAIN["main branch (Protected)"]
+        TAG["v1.0.0 Release Tag"]
+        STORE["Google Play / TestFlight Build"]
+    end
+
+    F1 & F2 & F3 --> PR
+    PR --> CI
+    CI --> DEV
+    DEV --> REL
+    REL --> QA
+    QA --> MAIN
+    MAIN --> TAG
+    TAG --> STORE
+    REL -. Back-merge changes .-> DEV
+```
+
+### Git Strategy Description & Branching Standards
+
+| Branch Name | Base Branch | Merge Target | Description | Protection Level |
+| :--- | :--- | :--- | :--- | :--- |
+| **`main`** | — | — | **Production-ready code**. Every commit represents a stable release tagged with SemVer. | 🔒 Protected (Requires PR approval & passing CI) |
+| **`develop`** | `main` | `main` | **Integration branch**. Aggregates completed features for sprint cycles and internal testing. | 🔒 Protected |
+| **`feature/*`** | `develop` | `develop` | **Feature work**. Isolated branches for individual modules (e.g. `feature/selfie-attendance`). | 🔓 Developer branch |
+| **`release/*`** | `develop` | `main` & `develop` | **Release preparation**. Version bumps, changelog generation, and final staging QA. | 🔒 Pre-release branch |
+| **`hotfix/*`** | `main` | `main` & `develop` | **Critical production fixes**. Fast-tracked patches directly addressing production bugs. | 🔒 Immediate review |
+
+#### 📝 Conventional Commit Guidelines
+All commits in this repository strictly follow the [Conventional Commits](https://www.conventionalcommits.org/) standard:
+- `feat:` A new end-user or mobility capability (e.g. `feat: add live camera selfie in attendance dialog`)
+- `fix:` A bug fix in tracking, auth, or UI (e.g. `fix: prevent tracking timer leak on screen dispose`)
+- `refactor:` Code refactoring without changing functionality (e.g. `refactor: extract location utility to core`)
+- `test:` Adding or updating unit/widget tests (e.g. `test: add widget tests for punch action dialog`)
+- `docs:` Updating architecture diagrams, README, or API docs (e.g. `docs: add git diagram and architecture`)
+- `chore:` Dependency bumps, CI updates, or build configuration (e.g. `chore: bump flutter_map to 8.3.2`)
+
+---
+
 ## ✨ Core Features
 
 ### 1. 🔑 Zero-Subdomain Universal Mobile Login
