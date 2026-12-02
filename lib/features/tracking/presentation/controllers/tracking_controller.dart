@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import '../../../../core/api/api_client.dart';
 import '../../../../core/api/api_endpoints.dart';
 import '../../../../core/utils/location_service.dart';
@@ -63,9 +64,11 @@ final gpsErrorMessageProvider = StateProvider<String?>((ref) => null);
 /// Last successful ping result
 final lastPingResponseProvider = StateProvider<TrackingPingResponse?>((ref) => null);
 
-/// Service for recording location pings
+/// Service for recording location pings in foreground & background
 class LiveTrackingService {
   static Timer? _trackingTimer;
+  static StreamSubscription<Position>? _positionSubscription;
+  static DateTime? _lastPingSentAt;
   static bool _isCurrentlyPinging = false;
 
   /// Check GPS health and update providers
@@ -103,30 +106,16 @@ class LiveTrackingService {
     return true;
   }
 
-  /// Send an immediate single GPS ping
-  static Future<TrackingPingResponse?> sendPing([dynamic ref, String? customAddress]) async {
+  /// Send a ping using an already-acquired Position
+  static Future<TrackingPingResponse?> _sendPositionPing(
+    Position position, [
+    dynamic ref,
+    String? customAddress,
+  ]) async {
     if (_isCurrentlyPinging) return null;
     _isCurrentlyPinging = true;
 
     try {
-      final isGpsOk = await checkGpsStatus(ref);
-      if (!isGpsOk) {
-        return null;
-      }
-
-      final position = await LocationService.getCurrentPosition();
-      if (position == null) {
-        if (ref != null) {
-          try {
-            ref.read(isGpsEnabledProvider.notifier).state = false;
-            ref.read(gpsErrorMessageProvider.notifier).state =
-                'Unable to acquire GPS signal. Please check location settings.';
-          } catch (_) {}
-        }
-        return null;
-      }
-
-      // Mark GPS as active and clear errors
       if (ref != null) {
         try {
           ref.read(isGpsEnabledProvider.notifier).state = true;
@@ -158,6 +147,8 @@ class LiveTrackingService {
         data: payload,
       );
 
+      _lastPingSentAt = DateTime.now();
+
       if (res.data is Map && res.data['success'] == true) {
         final data = res.data['data'] as Map<String, dynamic>? ?? {};
         final pingRes = TrackingPingResponse.fromJson(data);
@@ -171,16 +162,45 @@ class LiveTrackingService {
         return pingRes;
       }
     } catch (_) {
-      // Network or API error handled silently
+      // Network or API error handled silently; next ping retries automatically
     } finally {
       _isCurrentlyPinging = false;
     }
     return null;
   }
 
-  /// Start periodic background/timer pinging
-  static void startPeriodicTracking(dynamic ref, {int intervalSeconds = 30}) {
-    if (_trackingTimer != null && _trackingTimer!.isActive) {
+  /// Send an immediate single GPS ping
+  static Future<TrackingPingResponse?> sendPing([dynamic ref, String? customAddress]) async {
+    if (_isCurrentlyPinging) return null;
+
+    final isGpsOk = await checkGpsStatus(ref);
+    if (!isGpsOk) {
+      return null;
+    }
+
+    final position = await LocationService.getCurrentPosition();
+    if (position == null) {
+      if (ref != null) {
+        try {
+          ref.read(isGpsEnabledProvider.notifier).state = false;
+          ref.read(gpsErrorMessageProvider.notifier).state =
+              'Unable to acquire GPS signal. Please check location settings.';
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    return _sendPositionPing(position, ref, customAddress);
+  }
+
+  /// Start continuous foreground + background GPS tracking.
+  /// Uses a native Android Foreground Service stream (with persistent notification & WakeLock)
+  /// and iOS background location updates so tracking stays active when minimized or locked.
+  static Future<void> startPeriodicTracking(
+    dynamic ref, {
+    int intervalSeconds = 30,
+  }) async {
+    if (_positionSubscription != null && _trackingTimer != null && _trackingTimer!.isActive) {
       // Already running
       return;
     }
@@ -189,20 +209,49 @@ class LiveTrackingService {
       ref.read(isLiveTrackingActiveProvider.notifier).state = true;
     } catch (_) {}
 
-    // Immediate check & initial ping
-    checkGpsStatus(ref);
-    sendPing(ref);
+    await LocationService.ensurePermission();
+    final isReady = await checkGpsStatus(ref);
 
-    // Schedule periodic pings
+    // Send immediate ping first
+    if (isReady) {
+      unawaited(sendPing(ref));
+    }
+
+    // 1. Start native background-capable position stream (keeps Android Foreground Service alive)
+    await _positionSubscription?.cancel();
+    _positionSubscription = LocationService.getBackgroundPositionStream(
+      intervalSeconds: intervalSeconds,
+    ).listen(
+      (Position position) {
+        final now = DateTime.now();
+        final shouldSend = _lastPingSentAt == null ||
+            now.difference(_lastPingSentAt!).inSeconds >= intervalSeconds - 2;
+        if (shouldSend) {
+          _sendPositionPing(position, ref);
+        }
+      },
+      onError: (_) {
+        checkGpsStatus(ref);
+      },
+      cancelOnError: false,
+    );
+
+    // 2. Stationary heartbeat fallback timer (fires if no movement stream event arrived)
+    _trackingTimer?.cancel();
     _trackingTimer = Timer.periodic(Duration(seconds: intervalSeconds), (_) {
-      try {
+      final now = DateTime.now();
+      final isStale = _lastPingSentAt == null ||
+          now.difference(_lastPingSentAt!).inSeconds >= intervalSeconds;
+      if (isStale) {
         sendPing(ref);
-      } catch (_) {}
+      }
     });
   }
 
-  /// Stop periodic pinging (only when user logs out)
-  static void stopPeriodicTracking([dynamic ref]) {
+  /// Stop background & periodic pinging (only when user logs out)
+  static Future<void> stopPeriodicTracking([dynamic ref]) async {
+    await _positionSubscription?.cancel();
+    _positionSubscription = null;
     _trackingTimer?.cancel();
     _trackingTimer = null;
     if (ref != null) {

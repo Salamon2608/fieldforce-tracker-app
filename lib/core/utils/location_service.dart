@@ -23,6 +23,20 @@ class LocationService {
     }
   }
 
+  /// Request permission if currently denied (called during active session start)
+  static Future<bool> ensurePermission() async {
+    try {
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      return permission == LocationPermission.always ||
+          permission == LocationPermission.whileInUse;
+    } catch (_) {
+      return true;
+    }
+  }
+
   /// Explicitly request location permission (Only call on user action)
   static Future<LocationPermission> requestPermission() async {
     try {
@@ -66,6 +80,46 @@ class LocationService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Continuous background-capable position stream.
+  /// On Android, starts a native Foreground Service with a persistent notification
+  /// and WakeLock so GPS tracking continues when minimized or screen-locked.
+  /// On iOS, enables background location updates.
+  static Stream<Position> getBackgroundPositionStream({int intervalSeconds = 30}) {
+    late final LocationSettings locationSettings;
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      locationSettings = AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 0,
+        intervalDuration: Duration(seconds: intervalSeconds),
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'FieldForce Live Tracking Active',
+          notificationText: 'Recording field route & GPS breadcrumbs in background',
+          enableWakeLock: true,
+          setOngoing: true,
+        ),
+      );
+    } else if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.macOS)) {
+      locationSettings = AppleSettings(
+        accuracy: LocationAccuracy.high,
+        activityType: ActivityType.otherNavigation,
+        distanceFilter: 0,
+        pauseLocationUpdatesAutomatically: false,
+        showBackgroundLocationIndicator: true,
+        allowBackgroundLocationUpdates: true,
+      );
+    } else {
+      locationSettings = const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 0,
+      );
+    }
+
+    return Geolocator.getPositionStream(locationSettings: locationSettings);
   }
 
   /// Get current GPS location coordinates safely with timeout
